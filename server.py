@@ -42,6 +42,8 @@ RESPAWN = 3.0
 INVULN = 2.0
 STREAK_AT = 10          # kills in a row to get a killstreak
 STREAK_BONUS = 5        # kills you get for killing a streak holder
+BOT_FIRE_SLOW = 2.0      # bots shoot this many times slower than players
+BOT_AIM_TOL = 0.10      # how well a bot must aim before shooting (smaller = easier bots)
 TICK = 1 / 20
 VIEW = 800              # only send things this close to the player
 
@@ -72,7 +74,7 @@ class Player:
         self.target = 0.0
         self.fire = False
         self.cd = 0.0
-        self.skill = random.uniform(0.55, 0.95)
+        self.skill = random.uniform(0.25, 0.75)
         self.wob = random.uniform(0, 6.28)
         self.killed_by = ""
         self.respawn = 0.0
@@ -216,7 +218,7 @@ class Room:
 
     # ---- simulation ----
     def shoot(self, p):
-        p.cd = FIRE_CD
+        p.cd = FIRE_CD * (BOT_FIRE_SLOW if p.is_bot else 1.0)
         ca, sa = math.cos(p.ang), math.sin(p.ang)
         px, py = -sa, ca
         for i in (0, 1):                   # the two body parts behind the head carry the guns
@@ -243,14 +245,14 @@ class Room:
             desired = aim
             if d < 230:                     # circle the enemy instead of ramming it
                 desired = aim + (1.3 if int(p.wob) % 2 == 0 else -1.3)
-            p.fire = d < 480 and abs(angdiff(p.ang, aim)) < 0.25
+            p.fire = d < 420 and abs(angdiff(p.ang, aim)) < BOT_AIM_TOL
         else:
             desired = p.ang + math.sin(p.wob) * 0.5
         m = 200
         if p.x < m or p.x > W - m or p.y < m or p.y > H - m:
             desired = math.atan2(H / 2 - p.y, W / 2 - p.x)
-        p.target = desired + math.sin(p.wob * 2) * 0.15
-        p.power = 0.7 + 0.3 * p.skill
+        p.target = desired + math.sin(p.wob * 2) * 0.3
+        p.power = 0.5 + 0.35 * p.skill
 
     def update_player(self, p, alive, dt):
         if not p.alive:
@@ -442,3 +444,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    
