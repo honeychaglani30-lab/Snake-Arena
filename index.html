@@ -355,25 +355,4 @@ function drawGame() {
   if (meId === null) T(ctx, lastMsg, W / 2, H / 2, 26 * z, "#fff");
   else if (!meP || !(meP.flags & 1)) {
     ctx.fillStyle = "rgba(0,0,0,.6)"; ctx.fillRect(0, 0, W, H);
-    T(ctx, "ELIMINATED", W / 2, H * 0.36, 80 * z, "#ff5050");
-    if (killedBy) T(ctx, "by " + killedBy, W / 2, H * 0.48, 40 * z, "#fff");
-    T(ctx, "Respawning in " + respawnLeft.toFixed(1), W / 2, H * 0.58, 34 * z, "#c8d2f0");
-  }
-}
-
-// ---------------- main loop ----------------
-let last = performance.now();
-function frame(t) {
-  const dt = Math.min(0.1, (t - last) / 1000); last = t;
-  const w = window.innerWidth, h = window.innerHeight, d = window.devicePixelRatio || 1;
-  if (w !== W || h !== H || d !== dpr) { W = w; H = h; dpr = d; U = Math.min(W, H) / 540; cv.width = W * dpr; cv.height = H * dpr; }
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  if (state === "game") { smooth(dt); drawGame(); } else drawPreview(t / 1000);
-  requestAnimationFrame(frame);
-}
-requestAnimationFrame(frame);
-try { fetch(WAKE, { mode: "no-cors" }).catch(() => {}); } catch (e) {}   // wake the free server while you pick your look
-})();
-</script>
-</body>
-</html>
+    T(ctx, "
