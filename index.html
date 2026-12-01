@@ -358,4 +358,369 @@ function drawGame() {
   } else {
     circle(ctx, 130 * z, H - 120 * z, 70 * z, null, "#2d3246", Math.max(2, 3 * z)); T(ctx, "MOVE", 130 * z, H - 120 * z, 22 * z, "#464e69");
   }
+  let firing = autofire || keys.has("Space");
+  for (const [id, q] of ptrs) if (id !== joyId && !q.ui && q.x >= W / 2) firing = true;
+  rrect(ctx, autoR.x, autoR.y, autoR.w, autoR.h, 10 * z, autofire ? "#3c8246" : "#282c3c");
+  T(ctx, "AUTO FIRE: " + (autofire ? "ON" : "OFF"), autoR.x + autoR.w / 2, autoR.y + autoR.h / 2, 22 * z, "#fff");
+  circle(ctx, W - 130 * z, H - 120 * z, 62 * z, firing ? "#c83232" : "#6e2328", "#ff7878", Math.max(2, 3 * z));
+  T(ctx, "FIRE", W - 130 * z, H - 120 * z, 34 * z, "#fff");
+  // overlays
+  if (meId === null) T(ctx, lastMsg, W / 2, H / 2, 26 * z, "#fff");
+  else if (!meP || !(meP.flags & 1)) {
+    ctx.fillStyle = "rgba(0,0,0,.6)"; ctx.fillRect(0, 0, W, H);
+    T(ctx, "ELIMINATED", W / 2, H * 0.36, 80 * z, "#ff5050");
+    if (killedBy) T(ctx, "by " + killedBy, W / 2, H * 0.48, 40 * z, "#fff");
+    T(ctx, "Respawning in " + respawnLeft.toFixed(1), W / 2, H * 0.58, 34 * z, "#c8d2f0");
+  }
+}
+
+// ---------------- main loop ----------------
+let last = performance.now();
+function frame(t) {
+  const dt = Math.min(0.1, (t - last) / 1000); last = t;
+  const w = window.innerWidth, h = window.innerHeight, d = window.devicePixelRatio || 1;
+  if (w !== W || h !== H || d !== dpr) { W = w; H = h; dpr = d; U = Math.min(W, H) / 540; cv.width = W * dpr; cv.height = H * dpr; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (state === "game") { smooth(dt); drawGame(); } else drawPreview(t / 1000);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+try { fetch(WAKE, { mode: "no-cors" }).catch(() => {}); } catch (e) {}   // wake the free server while you pick your look
+})();
+</script>
+<script>
+/* SNAKE ARENA - MODES: Stats box, search bar, Noob / Normal / God buttons */
+(() => {
+"use strict";
+const BASE = "https://snake-arena-bohz.onrender.com";     // same address as your server
+const MODES = [
+  ["noob",   "NOOB MODE",   "1 health  |  0 damage"],
+  ["normal", "NORMAL MODE", "normal health & damage  |  bots"],
+  ["god",    "GOD MODE",    "infinite health  |  infinite damage"],
+];
+const LABEL = { noob: "NOOB MODE", normal: "NORMAL MODE", god: "GOD MODE" };
+const PALETTE = [[255,70,70],[255,145,0],[255,220,0],[170,230,40],[40,200,80],[110,255,190],[0,190,170],[0,200,255],
+                 [60,120,255],[110,90,255],[180,90,255],[255,60,200],[255,140,170],[245,245,245],[140,145,160],[160,100,50]];
+
+let mode = "normal", joined = "normal", players = [], loading = false, err = "", lastFetch = 0;
+try { const s = localStorage.getItem("snake_mode"); if (MODES.some(m => m[0] === s)) mode = s; } catch (e) {}
+
+// secret PIN: open the game once with  ?pin=YOURPIN  at the end of the address to unlock the STATS box
+let pin = "";
+try {
+  const q = new URLSearchParams(location.search).get("pin");
+  if (q) { localStorage.setItem("snake_pin", q); history.replaceState(null, "", location.pathname + location.hash); }
+  pin = localStorage.getItem("snake_pin") || "";
+} catch (e) {}
+
+// ---------------- send the chosen mode when joining ----------------
+const NativeWS = window.WebSocket;
+function WS(url, protocols) {
+  const ws = protocols === undefined ? new NativeWS(url) : new NativeWS(url, protocols);
+  const send = ws.send.bind(ws);
+  ws.send = function (d) {
+    if (typeof d === "string" && d.charAt(0) === "{") {
+      try {
+        const o = JSON.parse(d);
+        if (o.t === "join") {
+          if (pin && mode !== "normal") { o.m = mode; o.pin = pin; joined = mode; } else { joined = "normal"; }
+          d = JSON.stringify(o);
+        }
+      } catch (e) {}
+    }
+    return send(d);
+  };
+  return ws;
+}
+WS.prototype = NativeWS.prototype;
+WS.CONNECTING = 0; WS.OPEN = 1; WS.CLOSING = 2; WS.CLOSED = 3;
+window.WebSocket = WS;
+
+// God mode shows HP INF (the server keeps the bar full)
+const nativeFill = CanvasRenderingContext2D.prototype.fillText;
+CanvasRenderingContext2D.prototype.fillText = function (t, ...rest) {
+  if (joined === "god" && typeof t === "string" && /^HP \d+$/.test(t)) t = "HP INF";
+  return nativeFill.call(this, t, ...rest);
+};
+
+// ---------------- styles (same look as the lobby) ----------------
+const css = `
+#smBtn{position:fixed;z-index:30;top:calc(env(safe-area-inset-top,0px) + 8px);right:14px;background:#323c5f;border-radius:12px;
+  padding:11px 14px;font-weight:800;letter-spacing:1px;font-size:15px;display:flex;gap:8px;align-items:center}
+#smBtn .chev{font-size:11px;transition:transform .2s}
+#smBtn.open .chev{transform:rotate(180deg)}
+#smBox{display:none;position:fixed;z-index:30;top:calc(env(safe-area-inset-top,0px) + 56px);right:14px;
+  width:min(320px,calc(100vw - 28px));max-height:calc(100% - 80px);overflow-y:auto;box-sizing:border-box;
+  background:#12141e;border:1px solid #323c5f;border-radius:18px;padding:14px;box-shadow:0 8px 24px rgba(0,0,0,.6)}
+#smBox.open{display:block}
+#smBox .label{margin:0 0 8px}
+#smSearch{width:100%;box-sizing:border-box;font-size:16px;padding:11px 12px;border-radius:10px;border:2px solid #505a78;
+  background:#1e2232;color:#fff;user-select:text;-webkit-user-select:text;margin-bottom:8px}
+#smSearch:focus{outline:none;border-color:#fff}
+#smList{background:#1e2232;border-radius:10px;max-height:150px;min-height:60px;overflow-y:auto;margin-bottom:14px;touch-action:pan-y}
+.smRow{display:flex;align-items:center;gap:10px;padding:9px 12px;font-weight:600;font-size:15px}
+.smDot{flex:none;width:12px;height:12px;border-radius:4px}
+.smTag{margin-left:auto;font-size:11px;font-weight:800;letter-spacing:1px;color:#8a93b4}
+.smEmpty{padding:18px 12px;text-align:center;color:#8a93b4;font-size:14px}
+.smMode{display:block;width:100%;text-align:left;margin-top:8px;padding:10px 14px;border-radius:12px;background:#000;border:2px solid #323c5f}
+.smMode b{display:block;font-size:16px;font-weight:800;letter-spacing:.5px}
+.smMode span{display:block;margin-top:2px;font-size:12px;color:#8a93b4}
+.smMode.on{background:#1e90ff;border-color:#1e90ff}
+.smMode.on span{color:#e1eeff}
+#smBadge{display:none;position:fixed;z-index:5;pointer-events:none;font-weight:800;font-size:13px;letter-spacing:1px;
+  left:calc(min(100vw,100vh) * 0.2519);top:calc(min(100vw,100vh) * 0.022)}
+`;
+
+function build() {
+  const lobby = document.getElementById("lobby");
+  if (!lobby || !pin) return;          // no PIN saved: nothing is shown
+  const st = document.createElement("style"); st.textContent = css; document.head.appendChild(st);
+
+  const btn = document.createElement("button");
+  btn.id = "smBtn"; btn.type = "button"; btn.innerHTML = 'STATS <span class="chev">&#9660;</span>';
+  const box = document.createElement("div"); box.id = "smBox";
+  box.innerHTML = '<p class="label">PLAYERS IN GAME</p>' +
+    '<input id="smSearch" type="search" placeholder="Search players" autocomplete="off" autocapitalize="off" spellcheck="false">' +
+    '<div id="smList"></div><p class="label">MODE</p><div id="smModes"></div>';
+  lobby.appendChild(btn); lobby.appendChild(box);
+  const badge = document.createElement("div"); badge.id = "smBadge"; document.body.appendChild(badge);
+
+  const search = box.querySelector("#smSearch"), list = box.querySelector("#smList"), modesEl = box.querySelector("#smModes");
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  function renderList() {
+    const q = search.value.trim().toLowerCase();
+    const rows = players.filter(p => !q || String(p.name).toLowerCase().includes(q));
+    if (!rows.length) {
+      list.innerHTML = '<div class="smEmpty">' + (loading && !players.length ? "Loading... (server may be waking up)"
+        : err && !players.length ? esc(err) : q ? "No players found" : "No players in the game yet") + "</div>";
+      return;
+    }
+    list.innerHTML = rows.map(p => '<div class="smRow"><span class="smDot" style="background:rgb(' +
+      PALETTE[(p.c | 0) % 16].join(",") + ')"></span>' + esc(p.name) +
+      (p.mode === "god" || p.mode === "noob" ? '<span class="smTag">' + p.mode.toUpperCase() + "</span>" : "") + "</div>").join("");
+  }
+  function renderModes() {
+    modesEl.innerHTML = MODES.map(m => '<button type="button" class="smMode' + (m[0] === mode ? " on" : "") +
+      '" data-m="' + m[0] + '"><b>' + m[1] + "</b><span>" + m[2] + "</span></button>").join("");
+  }
+  function fetchPlayers() {
+    if (loading) return;
+    loading = true; lastFetch = Date.now(); renderList();
+    fetch(BASE + "/players?pin=" + encodeURIComponent(pin)).then(r => { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
+      .then(d => { players = Array.isArray(d.players) ? d.players : []; err = ""; })
+      .catch(e => {
+        if (String(e.message) === "403") { lock(); return; }           // wrong PIN: hide everything
+        err = String(e.message) === "404" ? "Server needs the mode update" : "Can't reach the server";
+      })
+      .then(() => { loading = false; lastFetch = Date.now(); renderList(); });
+  }
+  function lock() {
+    pin = ""; mode = "normal"; joined = "normal";
+    try { localStorage.removeItem("snake_pin"); localStorage.removeItem("snake_mode"); } catch (e2) {}
+    btn.style.display = "none"; box.style.display = "none";
+  }
+  function setOpen(v) {
+    box.classList.toggle("open", v); btn.classList.toggle("open", v);
+    if (v) { fetchPlayers(); renderList(); } else search.blur();
+  }
+
+  btn.addEventListener("click", () => setOpen(!box.classList.contains("open")));
+  document.addEventListener("pointerdown", e => {
+    if (box.classList.contains("open") && !box.contains(e.target) && !btn.contains(e.target)) setOpen(false);
+  });
+  search.addEventListener("input", renderList);
+  modesEl.addEventListener("click", e => {
+    const b = e.target.closest(".smMode"); if (!b) return;
+    mode = b.getAttribute("data-m");
+    try { localStorage.setItem("snake_mode", mode); } catch (err2) {}
+    renderModes();
+  });
+
+  renderModes(); renderList(); fetchPlayers();      // also checks the PIN
+  setInterval(() => {
+    if (box.classList.contains("open") && !loading && Date.now() - lastFetch > 5000) fetchPlayers();
+    const inGame = getComputedStyle(lobby).display === "none";      // small mode label next to MENU while playing
+    badge.style.display = inGame ? "block" : "none";
+    if (inGame) { badge.textContent = LABEL[joined]; badge.style.color = joined === "god" ? "#ffd73c" : "#8a93b4"; }
+  }, 300);
+}
+
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", build); else build();
+})();
+</script>
+</body>
+</html>
+
+") return;
+    if (meId === null && attempts < 15) {            // server still waking up: keep trying
+      attempts++; lastMsg = "Waking the server... try " + attempts + " of 15";
+      setTimeout(() => { if (mine === ws && state === "game" && meId === null) openSocket(); }, 4000);
+    } else toLobby("Disconnected from the server. Press PLAY to try again.");
+  };
+}
+function handle(m) {
+  if (m.t === "w") { meId = m.id; myColor = m.c; }
+  else if (m.t === "lb") { roster = new Map(m.r.map(r => [r[0], { name: r[1], color: r[2], kills: r[3], streak: r[4], alive: r[5] }])); }
+  else if (m.t === "f") { feed.push({ s: m.m, t: performance.now() }); if (feed.length > 6) feed.shift(); }
+  else if (m.t === "s") {
+    const seen = new Set();
+    for (const p of m.p) {
+      const id = p[0]; seen.add(id);
+      const segs = []; for (let i = 0; i < p[6].length; i += 2) segs.push([p[6][i], p[6][i + 1]]);
+      let d = players.get(id);
+      if (!d) { d = { x: p[1], y: p[2], a: p[3], segs: segs.map(s => s.slice()) }; players.set(id, d); }
+      d.tx = p[1]; d.ty = p[2]; d.ta = p[3]; d.tsegs = segs; d.hp = p[4]; d.flags = p[5];
+      if (d.segs.length !== segs.length) d.segs = segs.map(s => s.slice());
+    }
+    for (const id of [...players.keys()]) if (!seen.has(id)) players.delete(id);
+    const now = performance.now();
+    bullets = m.b.map(b => ({ x: b[0], y: b[1], vx: b[2], vy: b[3], c: b[4], t: now }));
+    respawnLeft = m.r; killedBy = m.kb;
+  }
+}
+function smooth(dt) {
+  const k = 1 - Math.exp(-dt * 18);
+  for (const d of players.values()) {
+    d.x += (d.tx - d.x) * k; d.y += (d.ty - d.y) * k; d.a += angdiff(d.a, d.ta) * k;
+    for (let i = 0; i < d.segs.length; i++) {
+      d.segs[i][0] += (d.tsegs[i][0] - d.segs[i][0]) * k; d.segs[i][1] += (d.tsegs[i][1] - d.segs[i][1]) * k;
+    }
+  }
+}
+
+// ---------------- input ----------------
+const ptrs = new Map(); let joyId = null, joyOrigin = null; const keys = new Set();
+let menuR = { x: 0, y: 0, w: 0, h: 0 }, autoR = { x: 0, y: 0, w: 0, h: 0 };
+const inR = (r, x, y) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+cv.addEventListener("pointerdown", e => {
+  e.preventDefault(); if (state !== "game") return;
+  try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+  const p = { x: e.clientX, y: e.clientY, ui: false }; ptrs.set(e.pointerId, p);
+  if (inR(menuR, p.x, p.y)) { p.ui = true; toLobby(""); return; }
+  if (inR(autoR, p.x, p.y)) { p.ui = true; autofire = !autofire; return; }
+  if (p.x < W / 2 && joyId === null) { joyId = e.pointerId; joyOrigin = { x: p.x, y: p.y }; }
+});
+cv.addEventListener("pointermove", e => { const p = ptrs.get(e.pointerId); if (p) { p.x = e.clientX; p.y = e.clientY; } });
+const endPtr = e => { ptrs.delete(e.pointerId); if (e.pointerId === joyId) joyId = null; };
+cv.addEventListener("pointerup", endPtr); cv.addEventListener("pointercancel", endPtr);
+document.addEventListener("contextmenu", e => e.preventDefault());
+window.addEventListener("keydown", e => {
+  if (state === "game") { keys.add(e.code); if (e.code === "Escape") toLobby(""); if (e.code === "Space") e.preventDefault(); }
+  else if (e.code === "Enter" && document.activeElement === nameIn) startGame();
+});
+window.addEventListener("keyup", e => keys.delete(e.code));
+function controls() {
+  let a = 0, p = 0, f = false;
+  const jp = ptrs.get(joyId);
+  if (jp && joyOrigin) {
+    const dx = jp.x - joyOrigin.x, dy = jp.y - joyOrigin.y, dist = Math.hypot(dx, dy);
+    if (dist > 6 * U) { a = Math.atan2(dy, dx); p = Math.min(1, dist / (70 * U)); }
+  }
+  for (const [id, q] of ptrs) if (id !== joyId && !q.ui && q.x >= W / 2) f = true;
+  const kx = (keys.has("KeyD") || keys.has("ArrowRight") ? 1 : 0) - (keys.has("KeyA") || keys.has("ArrowLeft") ? 1 : 0);
+  const ky = (keys.has("KeyS") || keys.has("ArrowDown") ? 1 : 0) - (keys.has("KeyW") || keys.has("ArrowUp") ? 1 : 0);
+  if (kx || ky) { a = Math.atan2(ky, kx); p = 1; }
+  if (keys.has("Space") || autofire) f = true;
+  return { a, p, f };
+}
+setInterval(() => {
+  if (state === "game" && ws && ws.readyState === 1 && meId !== null) {
+    const c = controls();
+    ws.send(JSON.stringify({ t: "in", a: Math.round(c.a * 100) / 100, p: Math.round(c.p * 100) / 100, f: c.f ? 1 : 0 }));
+  }
+}, 50);
+
+// ---------------- drawing the game ----------------
+function drawGame() {
+  const now = performance.now();
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+  const meP = players.get(meId);
+  if (meP) cam = { x: meP.x, y: meP.y };
+  const zoom = Math.hypot(W, H) / 1300;
+  const ox = cam.x - W / 2 / zoom, oy = cam.y - H / 2 / zoom;
+  // scrolling grid
+  ctx.strokeStyle = "#181a24"; ctx.lineWidth = 1; ctx.beginPath();
+  for (let gx = Math.floor(ox / 120) * 120; gx < ox + W / zoom + 120; gx += 120)
+    if (gx >= 0 && gx <= WORLD) { const sx = Math.round((gx - ox) * zoom) + 0.5; ctx.moveTo(sx, 0); ctx.lineTo(sx, H); }
+  for (let gy = Math.floor(oy / 120) * 120; gy < oy + H / zoom + 120; gy += 120)
+    if (gy >= 0 && gy <= WORLD) { const sy = Math.round((gy - oy) * zoom) + 0.5; ctx.moveTo(0, sy); ctx.lineTo(W, sy); }
+  ctx.stroke();
+  ctx.strokeStyle = "#c82828"; ctx.lineWidth = Math.max(2, 5 * zoom); ctx.strokeRect(-ox * zoom, -oy * zoom, WORLD * zoom, WORLD * zoom);
+  // bullets
+  for (const b of bullets) {
+    const age = Math.min(0.12, (now - b.t) / 1000);
+    const bx = (b.x + b.vx * age - ox) * zoom, by = (b.y + b.vy * age - oy) * zoom;
+    if (bx > -20 && bx < W + 20 && by > -20 && by < H + 20) {
+      circle(ctx, bx, by, Math.max(3, 6 * zoom), shade(PALETTE[b.c % 16], 0.5));
+      circle(ctx, bx, by, Math.max(2, 3 * zoom), "#fff");
+    }
+  }
+  // snakes (you on top)
+  const order = [...players.entries()].sort((a, b) => (a[0] === meId) - (b[0] === meId));
+  for (const [id, d] of order) {
+    if (!(d.flags & 1)) continue;
+    if ((d.flags & 2) && Math.floor(now / 125) % 2 === 0) continue;       // blink while shielded
+    const info = roster.get(id);
+    const col = id === meId ? PALETTE[myColor % 16] : (info ? PALETTE[info.color % 16] : [200, 200, 200]);
+    const streak = info ? info.streak : 0;
+    const sx = (d.x - ox) * zoom, sy = (d.y - oy) * zoom;
+    if (streak >= STREAK_AT) {
+      circle(ctx, sx, sy, (30 + 4 * Math.sin(now / 160)) * zoom, null, GOLD, Math.max(2, 3 * zoom));
+      for (let i = 0; i < 3 && i < d.segs.length; i++)
+        circle(ctx, (d.segs[i][0] - ox) * zoom, (d.segs[i][1] - oy) * zoom, (BODY_R + 6) * zoom, null, "rgba(255,215,60,.35)", Math.max(1, 2 * zoom));
+    }
+    drawSnake(ctx, d.segs, d.x, d.y, d.a, col, zoom, ox, oy);
+    T(ctx, info ? info.name : "?", sx, sy - 44 * zoom, 22 * zoom, streak >= STREAK_AT ? GOLD : "#fff");
+    const bw = 46 * zoom, bh = 6 * zoom;
+    ctx.fillStyle = "#5a1414"; ctx.fillRect(sx - bw / 2, sy - 32 * zoom, bw, bh);
+    ctx.fillStyle = d.hp > 35 ? "#3cdc5a" : "#ffaa00"; ctx.fillRect(sx - bw / 2, sy - 32 * zoom, bw * Math.max(0, d.hp) / 100, bh);
+    if (streak >= STREAK_AT) T(ctx, "KILLSTREAK x" + streak, sx, sy - 58 * zoom, 16 * zoom, GOLD);
+  }
+
+  // ---- HUD
+  const z = U, mine = roster.get(meId), hp = meP ? meP.hp : 0;
+  menuR = { x: 8 * z, y: 8 * z, w: 120 * z, h: 44 * z };
+  autoR = { x: W / 2 - 105 * z, y: H - 48 * z, w: 210 * z, h: 40 * z };
+  rrect(ctx, menuR.x, menuR.y, menuR.w, menuR.h, 10 * z, "#282c3c");
+  T(ctx, "MENU", menuR.x + menuR.w / 2, menuR.y + menuR.h / 2, 24 * z, "#fff");
+  ctx.fillStyle = "#5a1414"; ctx.fillRect(10 * z, 62 * z, 200 * z, 16 * z);
+  ctx.fillStyle = hp > 35 ? "#3cdc5a" : "#ffaa00"; ctx.fillRect(10 * z, 62 * z, 200 * z * Math.max(0, hp) / 100, 16 * z);
+  T(ctx, "HP " + hp, 110 * z, 70 * z, 20 * z, "#fff");
+  if (mine) {
+    T(ctx, "KILLS " + mine.kills, 10 * z, 98 * z, 30 * z, "#fff", "left");
+    if (mine.streak >= STREAK_AT) T(ctx, "KILLSTREAK x" + mine.streak + "  (worth 5 kills!)", 10 * z, 124 * z, 22 * z, GOLD, "left");
+    else if (mine.streak > 0) T(ctx, "streak " + mine.streak + " / " + STREAK_AT, 10 * z, 124 * z, 20 * z, "#96a0be", "left");
+  }
+  // leaderboard: NAME / KILLS
+  const rows = [...roster.entries()].sort((a, b) => b[1].kills - a[1].kills || a[1].name.localeCompare(b[1].name));
+  const n = Math.max(1, rows.length), rh = Math.max(14, Math.min(26 * z, H * 0.66 / (n + 2))), fs = rh * 0.95;
+  ctx.font = "600 " + (fs * 0.82) + "px system-ui, sans-serif";
+  const pw = Math.max(210 * z, ctx.measureText("WWWWWWWWWWWW").width + 110 * z), ph = rh * (n + 2) + 8 * z, px = W - pw - 8 * z;
+  ctx.fillStyle = "rgba(10,12,20,.67)"; ctx.fillRect(px, 8 * z, pw, ph);
+  let y = 8 * z + rh * 0.7;
+  T(ctx, "LEADERBOARD", px + pw / 2, y, fs, "#fff"); y += rh;
+  T(ctx, "NAME", px + 36 * z, y, fs * 0.85, "#828cab", "left"); T(ctx, "KILLS", px + pw - 12 * z, y, fs * 0.85, "#828cab", "right");
+  y += rh * 0.15;
+  rows.forEach(([id, r], i) => {
+    y += rh; const streak = r.streak >= STREAK_AT;
+    if (id === meId) { ctx.fillStyle = "#3c4264"; ctx.fillRect(px + 3 * z, y - rh / 2, pw - 6 * z, rh); }
+    circle(ctx, px + 22 * z, y, Math.max(3, rh * 0.3), "rgb(" + PALETTE[r.color % 16].join(",") + ")");
+    const tc = streak ? GOLD : (r.alive ? "#fff" : "#6e6e78");
+    T(ctx, (i + 1) + ". " + r.name + (streak ? "  *" : ""), px + 36 * z, y, fs, tc, "left");
+    T(ctx, String(r.kills), px + pw - 12 * z, y, fs, tc, "right");
+  });
+  // kill feed
+  feed = feed.filter(f => now - f.t < 5000);
+  feed.slice(-3).forEach((f, i) => T(ctx, f.s, 10 * z, 150 * z + i * 22 * z, 18 * z, "#ffeb96", "left"));
+  // joystick
+  const jp = ptrs.get(joyId);
+  if (jp && joyOrigin) {
+    const R = 70 * z; let dx = jp.x - joyOrigin.x, dy = jp.y - joyOrigin.y; const dist = Math.hypot(dx, dy);
+    if (dist > R) { dx = dx / dist * R; dy = dy / dist * R; }
+    circle(ctx, joyOrigin.x, joyOrigin.y, R, null, "#464c64", Math.max(2, 3 * z));
+    circle(ctx, joyOrigin.x + dx, joyOrigin.y + dy, 30 * z, "#96a0c8");
+  } else {
+    circle(ctx, 130 * z, H - 120 * z, 70 * z, null, "#2d3246", Math.max(2, 3 * z)); T(ctx, "MOVE", 130 * z, H - 120 * z, 22 * z, "#464e69");
+  }
   let firing = autofire || keys.
