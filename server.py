@@ -8,8 +8,15 @@ Runs on a free cloud host (see SETUP.md). Players never run this file.
 * When a player leaves, a bot takes the seat back.
 * If a room already holds 16 real players, a new room opens automatically.
 * Every snake in a room has a different colour (16 colours, 16 seats).
+
+MODES (each player picks one in the game lobby):
+* noob   : 1 health, 0 damage
+* normal : normal health and damage
+* god    : infinite health, infinite damage
+Bots only exist in normal rooms. Noob and God players share a separate room without bots.
 """
 import asyncio
+import hmac
 import json
 import math
 import os
@@ -44,6 +51,14 @@ STREAK_AT = 10          # kills in a row to get a killstreak
 STREAK_BONUS = 5        # kills you get for killing a streak holder
 BOT_FIRE_SLOW = 2.0      # bots shoot this many times slower than players
 BOT_AIM_TOL = 0.10      # how well a bot must aim before shooting (smaller = easier bots)
+MODES = ("noob", "normal", "god")
+# Secret PIN for God / Noob mode and the Stats box. Set it on Render (Environment -> MODE_PIN).
+# If it is not set, nobody can use God / Noob mode.
+MODE_PIN = os.environ.get("MODE_PIN", "")
+
+
+def pin_ok(pin):
+    return bool(MODE_PIN) and isinstance(pin, str) and hmac.compare_digest(pin.encode(), MODE_PIN.encode())
 TICK = 1 / 20
 VIEW = 800              # only send things this close to the player
 
@@ -61,6 +76,8 @@ def angdiff(a, b):
 
 
 class Player:
+    mode = "normal"          # bots are always normal
+
     def __init__(self, pid, name, color, ws=None, spawn=None):
         self.id = pid
         self.name = name
@@ -86,15 +103,16 @@ class Player:
         self.target = self.ang
         self.segs = [[self.x - math.cos(self.ang) * GAP * (i + 1),
                       self.y - math.sin(self.ang) * GAP * (i + 1)] for i in range(SEGS)]
-        self.hp = MAX_HP
+        self.hp = 1 if self.mode == "noob" else MAX_HP
         self.alive = True
         self.invuln = INVULN
         self.respawn = 0.0
 
 
 class Room:
-    def __init__(self, num):
+    def __init__(self, num, mode="normal"):
         self.num = num
+        self.mode = mode          # "normal" (with bots) or "special" (noob + god, no bots)
         self.humans = {}
         self.bots = {}
         self.bullets = []
@@ -136,6 +154,8 @@ class Room:
         self.bots[bot.id] = bot
 
     def fill(self):
+        if self.mode != "normal":     # bots only in normal mode
+            return
         while len(self.players()) < ROOM_SIZE:
             before = len(self.players())
             self.add_bot()
@@ -145,21 +165,27 @@ class Room:
     def has_space(self):
         return len(self.humans) < ROOM_SIZE
 
-    def join(self, ws, name, color):
+    def join(self, ws, name, color, mode="normal"):
+        if mode not in MODES:
+            mode = "normal"
         human_colors = {p.color for p in self.humans.values()}
         want = color if (0 <= color < NUM_COLORS and color not in human_colors) else None
-        victim = None
-        if want is not None:
-            for b in self.bots.values():
-                if b.color == want:
-                    victim = b
-                    break
-        if victim is None:
-            victim = random.choice(list(self.bots.values()))
-        del self.bots[victim.id]          # a bot gives up its seat
+        if self.bots:                      # a bot gives up its seat
+            victim = None
+            if want is not None:
+                for b in self.bots.values():
+                    if b.color == want:
+                        victim = b
+                        break
+            if victim is None:
+                victim = random.choice(list(self.bots.values()))
+            del self.bots[victim.id]
         if want is None:
             want = random.choice(self.free_colors())
         p = Player(self.next_id, name, want, ws=ws, spawn=self.spawn_point())
+        p.mode = mode
+        if mode == "noob":
+            p.hp = 1
         self.next_id += 1
         self.humans[p.id] = p
         self.lb_dirty = True
@@ -284,6 +310,18 @@ class Room:
             self.shoot(p)
 
     @staticmethod
+    def damage(shooter, victim):
+        """how much one bullet hurts: god = infinite health / damage, noob = 1 health / 0 damage"""
+        if victim.mode == "god":
+            return 0
+        if shooter is not None:
+            if shooter.mode == "god":
+                return max(victim.hp, 1)
+            if shooter.mode == "noob":
+                return 0
+        return BULLET_DMG
+
+    @staticmethod
     def hits(q, x, y):
         r = HEAD_R + 3
         if (q.x - x) ** 2 + (q.y - y) ** 2 < r * r:
@@ -332,7 +370,7 @@ class Room:
                     if q.id == b[5] or not q.alive or q.invuln > 0:
                         continue
                     if self.hits(q, b[0], b[1]):
-                        q.hp -= BULLET_DMG
+                        q.hp -= self.damage(self.find(b[5]), q)
                         if q.hp <= 0:
                             self.kill(q, b[5])
                         hit = True
@@ -371,11 +409,12 @@ class Room:
 ROOMS = []
 
 
-def pick_room():
+def pick_room(mode="normal"):
+    kind = "normal" if mode == "normal" else "special"
     for r in ROOMS:
-        if r.has_space():
+        if r.mode == kind and r.has_space():
             return r
-    r = Room(len(ROOMS) + 1)
+    r = Room(len(ROOMS) + 1, kind)
     ROOMS.append(r)
     return r
 
@@ -404,10 +443,13 @@ async def ws_handler(request):
                     color = int(data.get("c", 0))
                 except (TypeError, ValueError):
                     color = 0
-                room = pick_room()
-                me = room.join(ws, clean_name(data.get("name")), color)
+                mode = data.get("m", "normal")
+                if mode not in MODES or (mode != "normal" and not pin_ok(data.get("pin"))):
+                    mode = "normal"          # wrong or missing PIN -> normal mode only
+                room = pick_room(mode)
+                me = room.join(ws, clean_name(data.get("name")), color, mode)
                 await ws.send_str(json.dumps(
-                    {"t": "w", "id": me.id, "c": me.color, "room": room.num, "world": [W, H]},
+                    {"t": "w", "id": me.id, "c": me.color, "room": room.num, "world": [W, H], "mode": me.mode},
                     separators=(",", ":")))
                 if room.task is None:
                     room.task = asyncio.ensure_future(room.run())
@@ -432,16 +474,29 @@ async def index(request):
     return web.Response(text="Snake Arena server is running. Players online: %d\n" % n)
 
 
+async def players_list(request):
+    """names of the real players (no bots) - used by the Stats box in the game"""
+    cors = {"Access-Control-Allow-Origin": "*"}
+    if not pin_ok(request.query.get("pin")):
+        return web.json_response({"error": "pin"}, status=403, headers=cors)
+    rows = []
+    for r in ROOMS:
+        for p in r.humans.values():
+            rows.append({"name": p.name, "c": p.color, "mode": p.mode})
+    return web.json_response({"players": rows}, headers=cors)
+
+
 def main():
     if web is None:
         raise SystemExit("aiohttp is not installed. Run: pip install aiohttp")
     app = web.Application()
     app.router.add_get("/", index)
     app.router.add_get("/ws", ws_handler)
+    app.router.add_get("/players", players_list)
     port = int(os.environ.get("PORT", "8080"))
     web.run_app(app, host="0.0.0.0", port=port)
 
 
 if __name__ == "__main__":
     main()
-    
+        
