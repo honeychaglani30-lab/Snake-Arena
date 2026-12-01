@@ -4,6 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Snake Arena</title>
+<script>
+/* shows any error on screen so it can be fixed (safe to delete once everything works) */
+window.addEventListener("error", function (e) {
+  var d = document.getElementById("errBox");
+  if (!d) {
+    d = document.createElement("pre"); d.id = "errBox";
+    d.style.cssText = "position:fixed;left:0;right:0;bottom:0;z-index:99999;margin:0;padding:8px;background:#5a0000;color:#fff;font:12px monospace;white-space:pre-wrap;max-height:45%;overflow:auto;user-select:text";
+    (document.body || document.documentElement).appendChild(d);
+  }
+  d.textContent += (e.message || "error") + " (line " + (e.lineno || "?") + ")\n";
+});
+</script>
+
 <style>
   :root { color-scheme: dark; }
   html, body { margin: 0; height: 100%; background: #000; color: #fff; overflow: hidden;
@@ -57,7 +70,7 @@
   </div>
   <button id="play" type="button">PLAY</button>
   <div id="msg"></div>
-  <div class="hint">Left thumb steers, right thumb fires. Landscape works best.</div>
+  <div class="hint">Left thumb steers, right thumb fires. Landscape works best. (v3)</div>
 </div>
 
 <script>
@@ -345,13 +358,4 @@ function drawGame() {
   } else {
     circle(ctx, 130 * z, H - 120 * z, 70 * z, null, "#2d3246", Math.max(2, 3 * z)); T(ctx, "MOVE", 130 * z, H - 120 * z, 22 * z, "#464e69");
   }
-  let firing = autofire || keys.has("Space");
-  for (const [id, q] of ptrs) if (id !== joyId && !q.ui && q.x >= W / 2) firing = true;
-  rrect(ctx, autoR.x, autoR.y, autoR.w, autoR.h, 10 * z, autofire ? "#3c8246" : "#282c3c");
-  T(ctx, "AUTO FIRE: " + (autofire ? "ON" : "OFF"), autoR.x + autoR.w / 2, autoR.y + autoR.h / 2, 22 * z, "#fff");
-  circle(ctx, W - 130 * z, H - 120 * z, 62 * z, firing ? "#c83232" : "#6e2328", "#ff7878", Math.max(2, 3 * z));
-  T(ctx, "FIRE", W - 130 * z, H - 120 * z, 34 * z, "#fff");
-  // overlays
-  if (meId === null) T(ctx, lastMsg, W / 2, H / 2, 26 * z, "#fff");
-  else if (!meP || !(meP.flags & 1)) {
-    ctx.fillStyle = "rgba(0,0,0,.6)"; ctx.fil
+  let firing = autofire || keys.
